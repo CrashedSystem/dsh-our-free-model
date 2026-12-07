@@ -36,8 +36,10 @@ export function resolveStandaloneDataDir(env = process.env, home = os.homedir())
 
 /** 内核自动释放的互斥端点，串行化同一数据目录的锁检查与回收。 */
 async function acquireProcessGuard(dataDir) {
-  // 其他平台保留原来的保守文件锁行为，不使用会遗留文件的 Unix Socket。
-  if (process.platform !== 'win32' && process.platform !== 'linux') return null
+  // 不用平台名单判断：Android 是 Linux 内核，abstract socket 可用，而名单漏掉它会让崩溃留下的
+  // service.lock 永远无法回收，服务再也起不来。改为先试端点，平台不支持（如 macOS 没有 abstract
+  // socket）时退回原来的保守文件锁行为。
+  if (process.platform !== 'win32' && process.platform !== 'linux' && process.platform !== 'android') return null
   let canonical = fs.realpathSync.native(dataDir)
   if (process.platform === 'win32') canonical = canonical.toLowerCase()
   const id = crypto.createHash('sha256').update(canonical).digest('hex')
@@ -52,7 +54,9 @@ async function acquireProcessGuard(dataDir) {
     if (error.code === 'EADDRINUSE') {
       throw Object.assign(new Error('数据目录已被服务占用'), { code: 'EEXIST', cause: error })
     }
-    throw error
+    // 该平台不提供这个端点：退回保守的文件锁，不作废检查。
+    server.close()
+    return null
   }
   server.unref()
   return () => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
